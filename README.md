@@ -16,7 +16,7 @@ Code that is written against the original builds against this package when its m
 | `BigUInt` and `BigInt`, their words and bits, addition, subtraction, shifts, bit operations and the operations on one word | the original's code, because its API and its tests read and write the words in place |
 | Text to a value, random values, conversion to a floating-point number, `Codable`, `Decimal` | the original's code, because its results are its own choice: which signs it reads, which words it takes from a generator, how it rounds |
 
-`BigUInt.directMultiplicationLimit` keeps its value and has no effect. None of the arithmetic runs in constant time, as in the original: do not use it on secrets.
+None of the arithmetic runs in constant time, as in the original: do not use it on secrets.
 
 ```swift
 // The original
@@ -49,6 +49,10 @@ Name the branch `main`: there are no version tags until rule.codes' packages hav
 The fork's own tests, in `Fork Tests`, cover what the original's tests do not reach: the values a seeded generator gives, primes above the certain bound, the signs in a text, and products and quotients at every width.
 
 No rule.codes package depends on this one.
+
+## What differs from BigInt
+
+- behaviour `BigUInt.directMultiplicationLimit`: it keeps the original's value, 1024, and has no effect. The original switches to a faster multiplication above that many words; here the multiplication of rule.codes chooses its method itself. No result changes.
 
 ## License
 
