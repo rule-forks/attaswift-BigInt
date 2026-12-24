@@ -39,7 +39,7 @@
 
 #if canImport(Foundation) && !(os(Linux) || os(Android) || os(Windows) || os(WASI))
     extension Decimal {
-        fileprivate var mantissaParts: [UInt16] {
+        internal var mantissaParts: [UInt16] {
             [
                 _mantissa.0,
                 _mantissa.1,
