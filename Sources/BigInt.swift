@@ -6,26 +6,12 @@
 //  Copyright © 2016-2017 Károly Lőrentey.
 //
 
-//MARK: BigInt
+internal import Integer
 
-/// An arbitary precision signed integer type, also known as a "big integer".
-///
-/// Operations on big integers never overflow, but they might take a long time to execute.
-/// The amount of memory (and address space) available is the only constraint to the magnitude of these numbers.
-///
-/// This particular big integer type uses base-2^64 digits to represent integers.
-///
-/// `BigInt` is essentially a tiny wrapper that extends `BigUInt` with a sign bit and provides signed integer
-/// operations. Both the underlying absolute value and the negative/positive flag are available as read-write 
-/// properties.
-///
-/// Not all algorithms of `BigUInt` are available for `BigInt` values; for example, there is no square root or
-/// primality test for signed integers. When you need to call one of these, just extract the absolute value:
-///
-/// ```Swift
-/// BigInt(255).magnitude.isPrime()   // Returns false
-/// ```
-///
+#if canImport(Foundation)
+    public import Foundation
+#endif
+
 public struct BigInt: SignedInteger, Sendable {
     public enum Sign: Sendable {
         case plus
@@ -34,41 +20,369 @@ public struct BigInt: SignedInteger, Sendable {
 
     public typealias Magnitude = BigUInt
 
-    /// The type representing a digit in `BigInt`'s underlying number system.
     public typealias Word = BigUInt.Word
-    
+
     public static var isSigned: Bool {
         return true
     }
 
-    /// The absolute value of this integer.
     public var magnitude: BigUInt
 
-    /// True iff the value of this integer is negative.
     public var sign: Sign
 
-    /// Initializes a new big integer with the provided absolute number and sign flag.
     public init(sign: Sign, magnitude: BigUInt) {
         self.sign = (magnitude.isZero ? .plus : sign)
         self.magnitude = magnitude
     }
 
-    /// Return true iff this integer is zero.
-    ///
-    /// - Complexity: O(1)
     public var isZero: Bool {
         return magnitude.isZero
     }
 
-    /// Returns `-1` if this value is negative and `1` if it’s positive; otherwise, `0`.
-    ///
-    /// - Returns: The sign of this number, expressed as an integer of the same type.
     public func signum() -> BigInt {
         switch sign {
         case .plus:
             return isZero ? 0 : 1
+
         case .minus:
             return -1
         }
     }
+}
+
+extension BigInt {
+    public static func + (a: BigInt, b: BigInt) -> BigInt {
+        switch (a.sign, b.sign) {
+        case (.plus, .plus):
+            return BigInt(sign: .plus, magnitude: a.magnitude + b.magnitude)
+
+        case (.minus, .minus):
+            return BigInt(sign: .minus, magnitude: a.magnitude + b.magnitude)
+
+        case (.plus, .minus):
+            return a.magnitude >= b.magnitude
+                ? BigInt(sign: .plus, magnitude: a.magnitude - b.magnitude)
+                : BigInt(sign: .minus, magnitude: b.magnitude - a.magnitude)
+
+        case (.minus, .plus):
+            return b.magnitude >= a.magnitude
+                ? BigInt(sign: .plus, magnitude: b.magnitude - a.magnitude)
+                : BigInt(sign: .minus, magnitude: a.magnitude - b.magnitude)
+        }
+    }
+
+    public static func += (a: inout BigInt, b: BigInt) {
+        a = a + b
+    }
+}
+
+extension BigInt {
+    public static prefix func ~ (x: BigInt) -> BigInt {
+        switch x.sign {
+        case .plus:
+            return BigInt(sign: .minus, magnitude: x.magnitude + 1)
+
+        case .minus:
+            return BigInt(sign: .plus, magnitude: x.magnitude - 1)
+        }
+    }
+
+    public static func & (lhs: inout BigInt, rhs: BigInt) -> BigInt {
+        let left = lhs.words
+        let right = rhs.words
+        let count = Swift.max(lhs.magnitude.count, rhs.magnitude.count)
+        var words: [UInt] = []
+        words.reserveCapacity(count)
+        for i in 0..<count {
+            words.append(left[i] & right[i])
+        }
+        if lhs.sign == .minus && rhs.sign == .minus {
+            words.twosComplement()
+            return BigInt(sign: .minus, magnitude: BigUInt(words: words))
+        }
+        return BigInt(sign: .plus, magnitude: BigUInt(words: words))
+    }
+
+    public static func | (lhs: inout BigInt, rhs: BigInt) -> BigInt {
+        let left = lhs.words
+        let right = rhs.words
+        let count = Swift.max(lhs.magnitude.count, rhs.magnitude.count)
+        var words: [UInt] = []
+        words.reserveCapacity(count)
+        for i in 0..<count {
+            words.append(left[i] | right[i])
+        }
+        if lhs.sign == .minus || rhs.sign == .minus {
+            words.twosComplement()
+            return BigInt(sign: .minus, magnitude: BigUInt(words: words))
+        }
+        return BigInt(sign: .plus, magnitude: BigUInt(words: words))
+    }
+
+    public static func ^ (lhs: inout BigInt, rhs: BigInt) -> BigInt {
+        let left = lhs.words
+        let right = rhs.words
+        let count = Swift.max(lhs.magnitude.count, rhs.magnitude.count)
+        var words: [UInt] = []
+        words.reserveCapacity(count)
+        for i in 0..<count {
+            words.append(left[i] ^ right[i])
+        }
+        if (lhs.sign == .minus) != (rhs.sign == .minus) {
+            words.twosComplement()
+            return BigInt(sign: .minus, magnitude: BigUInt(words: words))
+        }
+        return BigInt(sign: .plus, magnitude: BigUInt(words: words))
+    }
+
+    public static func &= (lhs: inout BigInt, rhs: BigInt) {
+        lhs = lhs & rhs
+    }
+
+    public static func |= (lhs: inout BigInt, rhs: BigInt) {
+        lhs = lhs | rhs
+    }
+
+    public static func ^= (lhs: inout BigInt, rhs: BigInt) {
+        lhs = lhs ^ rhs
+    }
+}
+
+extension BigInt {
+    @unsafe public init(_ buffer: UnsafeRawBufferPointer) {
+        unsafe self.init(signed: buffer)
+    }
+
+    @unsafe public func serializeToBuffer() -> UnsafeRawBufferPointer {
+        unsafe BigUInt.buffer(of: signed)
+    }
+
+    private init(signed bytes: some BidirectionalCollection<UInt8>) {
+        self.init()
+        guard bytes.count > 1, let first = bytes.first else { return }
+        self.sign = first & 1 == 0 ? .plus : .minus
+        self.magnitude = BigUInt(Integer.Natural(bigEndian: bytes.dropFirst()))
+    }
+
+    private var signed: [UInt8] {
+        magnitude.isZero ? [] : [sign == .plus ? 0 : 1] + Integer.Natural(magnitude).bytes
+    }
+
+    #if canImport(Foundation)
+        public init(_ data: Data) {
+            self.init(signed: data)
+        }
+
+        public func serialize() -> Data {
+            Data(signed)
+        }
+    #endif
+}
+
+extension BigInt {
+    public func quotientAndRemainder(dividingBy y: BigInt) -> (quotient: BigInt, remainder: BigInt) {
+        var a = self.magnitude
+        var b = y.magnitude
+        BigUInt.divide(&a, by: &b)
+        return (
+            BigInt(sign: self.sign == y.sign ? .plus : .minus, magnitude: a),
+            BigInt(sign: self.sign, magnitude: b)
+        )
+    }
+
+    public static func / (a: BigInt, b: BigInt) -> BigInt {
+        return BigInt(sign: a.sign == b.sign ? .plus : .minus, magnitude: a.magnitude / b.magnitude)
+    }
+
+    public static func % (a: BigInt, b: BigInt) -> BigInt {
+        return BigInt(sign: a.sign, magnitude: a.magnitude % b.magnitude)
+    }
+
+    public func modulus(_ mod: BigInt) -> BigInt {
+        let remainder = self.magnitude % mod.magnitude
+        return BigInt(
+            self.sign == .minus && !remainder.isZero
+                ? mod.magnitude - remainder
+                : remainder
+        )
+    }
+}
+
+extension BigInt {
+    public static func /= (a: inout BigInt, b: BigInt) { a = a / b }
+    public static func %= (a: inout BigInt, b: BigInt) { a = a % b }
+}
+
+extension BigInt {
+    public func power(_ exponent: Int) -> BigInt {
+        return BigInt(
+            sign: self.sign == .minus && exponent & 1 != 0 ? .minus : .plus,
+            magnitude: self.magnitude.power(exponent)
+        )
+    }
+
+    public func power(_ exponent: BigInt, modulus: BigInt) -> BigInt {
+        precondition(!modulus.isZero)
+        if modulus.magnitude == 1 { return 0 }
+        if exponent.isZero { return 1 }
+        if exponent == 1 { return self.modulus(modulus) }
+        if exponent < 0 {
+            precondition(!self.isZero)
+            guard magnitude == 1 else { return 0 }
+            guard sign == .minus else { return 1 }
+            guard exponent.magnitude[0] & 1 != 0 else { return 1 }
+            return BigInt(modulus.magnitude - 1)
+        }
+        let power = self.magnitude.power(
+            exponent.magnitude,
+            modulus: modulus.magnitude
+        )
+        if self.sign == .plus || exponent.magnitude[0] & 1 == 0 || power.isZero {
+            return BigInt(power)
+        }
+        return BigInt(modulus.magnitude - power)
+    }
+}
+
+extension BigInt {
+    public init?<T: BinaryFloatingPoint>(exactly source: T) {
+        guard let magnitude = BigUInt(exactly: source.magnitude) else { return nil }
+        let sign = BigInt.Sign(source.sign)
+        self.init(sign: sign, magnitude: magnitude)
+    }
+
+    public init<T: BinaryFloatingPoint>(_ source: T) {
+        guard let value = BigInt(exactly: source.rounded(.towardZero)) else { preconditionFailure("BigInt cannot represent this value") }
+        self = value
+    }
+
+    #if canImport(Foundation)
+        public init?(exactly source: Decimal) {
+            guard let magnitude = BigUInt(exactly: source.magnitude) else { return nil }
+            let sign = BigInt.Sign(source.sign)
+            self.init(sign: sign, magnitude: magnitude)
+        }
+
+        public init?(truncating source: Decimal) {
+            guard let magnitude = BigUInt(truncating: source.magnitude) else { return nil }
+            let sign = BigInt.Sign(source.sign)
+            self.init(sign: sign, magnitude: magnitude)
+        }
+    #endif
+}
+
+extension BigInt {
+    public func greatestCommonDivisor(with b: BigInt) -> BigInt {
+        return BigInt(self.magnitude.greatestCommonDivisor(with: b.magnitude))
+    }
+
+    public func inverse(_ modulus: BigInt) -> BigInt? {
+        guard let inv = self.magnitude.inverse(modulus.magnitude) else { return nil }
+        return BigInt(self.sign == .plus || inv.isZero ? inv : modulus.magnitude - inv)
+    }
+}
+
+extension BigInt {
+    public static func * (a: BigInt, b: BigInt) -> BigInt {
+        return BigInt(sign: a.sign == b.sign ? .plus : .minus, magnitude: a.magnitude * b.magnitude)
+    }
+
+    public static func *= (a: inout BigInt, b: BigInt) { a = a * b }
+}
+
+extension BigInt {
+    public func isStrongProbablePrime(_ base: BigInt) -> Bool {
+        precondition(base.sign == .plus)
+        if self.sign == .minus { return false }
+        return self.magnitude.isStrongProbablePrime(base.magnitude)
+    }
+
+    public func isPrime(rounds: Int = 10) -> Bool {
+        if self.sign == .minus { return false }
+        return self.magnitude.isPrime(rounds: rounds)
+    }
+}
+
+extension BigInt {
+    func shiftedLeft(by amount: Word) -> BigInt {
+        return BigInt(sign: self.sign, magnitude: self.magnitude.shiftedLeft(by: amount))
+    }
+
+    mutating func shiftLeft(by amount: Word) {
+        self.magnitude.shiftLeft(by: amount)
+    }
+
+    func shiftedRight(by amount: Word) -> BigInt {
+        let m = self.magnitude.shiftedRight(by: amount)
+        return BigInt(sign: self.sign, magnitude: self.sign == .minus && m.isZero ? 1 : m)
+    }
+
+    mutating func shiftRight(by amount: Word) {
+        magnitude.shiftRight(by: amount)
+        if sign == .minus, magnitude.isZero {
+            magnitude.load(1)
+        }
+    }
+
+    public static func &<< (left: BigInt, right: BigInt) -> BigInt {
+        return left.shiftedLeft(by: right.words[0])
+    }
+
+    public static func &<<= (left: inout BigInt, right: BigInt) {
+        left.shiftLeft(by: right.words[0])
+    }
+
+    public static func &>> (left: BigInt, right: BigInt) -> BigInt {
+        return left.shiftedRight(by: right.words[0])
+    }
+
+    public static func &>>= (left: inout BigInt, right: BigInt) {
+        left.shiftRight(by: right.words[0])
+    }
+
+    public static func << <Other: BinaryInteger>(lhs: BigInt, rhs: Other) -> BigInt {
+        guard rhs >= (0 as Other) else { return lhs >> (0 - rhs) }
+        return lhs.shiftedLeft(by: Word(rhs))
+    }
+
+    public static func <<= <Other: BinaryInteger>(lhs: inout BigInt, rhs: Other) {
+        if rhs < (0 as Other) {
+            lhs >>= (0 - rhs)
+        } else {
+            lhs.shiftLeft(by: Word(rhs))
+        }
+    }
+
+    public static func >> <Other: BinaryInteger>(lhs: BigInt, rhs: Other) -> BigInt {
+        guard rhs >= (0 as Other) else { return lhs << (0 - rhs) }
+        return lhs.shiftedRight(by: Word(rhs))
+    }
+
+    public static func >>= <Other: BinaryInteger>(lhs: inout BigInt, rhs: Other) {
+        if rhs < (0 as Other) {
+            lhs <<= (0 - rhs)
+        } else {
+            lhs.shiftRight(by: Word(rhs))
+        }
+    }
+}
+
+extension BigInt {
+    public func squareRoot() -> BigInt {
+        precondition(self.sign == .plus)
+        return BigInt(sign: .plus, magnitude: self.magnitude.squareRoot())
+    }
+}
+
+extension BigInt {
+    public mutating func negate() {
+        guard !magnitude.isZero else { return }
+        self.sign = self.sign == .plus ? .minus : .plus
+    }
+
+    public static func - (a: BigInt, b: BigInt) -> BigInt {
+        return a + -b
+    }
+
+    public static func -= (a: inout BigInt, b: BigInt) { a = a - b }
 }

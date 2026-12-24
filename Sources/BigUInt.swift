@@ -6,31 +6,24 @@
 //  Copyright © 2016-2017 Károly Lőrentey.
 //
 
-/// An arbitary precision unsigned integer type, also known as a "big integer".
-///
-/// Operations on big integers never overflow, but they may take a long time to execute.
-/// The amount of memory (and address space) available is the only constraint to the magnitude of these numbers.
-///
-/// This particular big integer type uses base-2^64 digits to represent integers; you can think of it as a wrapper
-/// around `Array<UInt64>`. (In fact, `BigUInt` only uses an array if there are more than two digits.)
+internal import Integer
+
+#if canImport(Foundation)
+    public import Foundation
+#endif
+
 public struct BigUInt: UnsignedInteger, Sendable {
-    /// The type representing a digit in `BigUInt`'s underlying number system.
     public typealias Word = UInt
 
-    /// The storage variants of a `BigUInt`.
     enum Kind {
-        /// Value consists of the two specified words (low and high). Either or both words may be zero.
         case inline(Word, Word)
-        /// Words are stored in a slice of the storage array.
         case slice(from: Int, to: Int)
-        /// Words are stored in the storage array.
         case array
     }
 
-    fileprivate(set) var kind: Kind // Internal for testing only
-    fileprivate(set) var storage: [Word] // Internal for testing only; stored separately to prevent COW copies
+    fileprivate(set) var kind: Kind
+    fileprivate(set) var storage: [Word]
 
-    /// Initializes a new BigUInt with value 0.
     public init() {
         self.kind = .inline(0, 0)
         self.storage = []
@@ -46,7 +39,6 @@ public struct BigUInt: UnsignedInteger, Sendable {
         self.storage = []
     }
 
-    /// Initializes a new BigUInt with the specified digits. The digits are ordered from least to most significant.
     public init(words: [Word]) {
         self.kind = .array
         self.storage = words
@@ -65,21 +57,16 @@ extension BigUInt {
         return false
     }
 
-    /// Return true iff this integer is zero.
-    ///
-    /// - Complexity: O(1)
     public var isZero: Bool {
         switch kind {
         case .inline(0, 0): return true
         case .array: return storage.isEmpty
+
         default:
             return false
         }
     }
 
-    /// Returns `1` if this value is, positive; otherwise, `0`.
-    ///
-    /// - Returns: The sign of this number, expressed as an integer of the same type.
     public func signum() -> BigUInt {
         return isZero ? 0 : 1
     }
@@ -88,14 +75,19 @@ extension BigUInt {
 extension BigUInt {
     mutating func ensureArray() {
         switch kind {
-        case let .inline(w0, w1):
+        case .inline(let w0, let w1):
             kind = .array
-            storage = w1 != 0 ? [w0, w1]
-                : w0 != 0 ? [w0]
-                : []
-        case let .slice(from: start, to: end):
+            storage =
+                w1 != 0
+                ? [w0, w1]
+                : w0 != 0
+                    ? [w0]
+                    : []
+
+        case .slice(from: let start, to: let end):
             kind = .array
-            storage = Array(storage[start ..< end])
+            storage = Array(storage[start..<end])
+
         case .array:
             break
         }
@@ -108,28 +100,28 @@ extension BigUInt {
 
     mutating func reserveCapacity(_ minimumCapacity: Int) {
         switch kind {
-        case let .inline(w0, w1):
+        case .inline(let w0, let w1):
             kind = .array
             storage.reserveCapacity(minimumCapacity)
             if w1 != 0 {
                 storage.append(w0)
                 storage.append(w1)
-            }
-            else if w0 != 0 {
+            } else if w0 != 0 {
                 storage.append(w0)
             }
-        case let .slice(from: start, to: end):
+
+        case .slice(from: let start, to: let end):
             kind = .array
             var words: [Word] = []
             words.reserveCapacity(Swift.max(end - start, minimumCapacity))
-            words.append(contentsOf: storage[start ..< end])
+            words.append(contentsOf: storage[start..<end])
             storage = words
+
         case .array:
             storage.reserveCapacity(minimumCapacity)
         }
     }
 
-    /// Gets rid of leading zero digits in the digit array and converts slices into inline digits when possible.
     internal mutating func normalize() {
         switch kind {
         case .slice(from: let start, to: var end):
@@ -141,37 +133,42 @@ extension BigUInt {
             case 0:
                 kind = .inline(0, 0)
                 storage = []
+
             case 1:
                 kind = .inline(storage[start], 0)
                 storage = []
+
             case 2:
                 kind = .inline(storage[start], storage[start + 1])
                 storage = []
+
             case storage.count:
                 assert(start == 0)
                 kind = .array
+
             default:
                 kind = .slice(from: start, to: end)
             }
+
         case .array where storage.last == 0:
             while storage.last == 0 {
                 storage.removeLast()
             }
+
         default:
             break
         }
     }
 
-    /// Set this integer to 0 without releasing allocated storage capacity (if any).
     mutating func clear() {
         self.load(0)
     }
 
-    /// Set this integer to `value` by copying its digits without releasing allocated storage capacity (if any).
     mutating func load(_ value: BigUInt) {
         switch kind {
         case .inline, .slice:
             self = value
+
         case .array:
             self.storage.removeAll(keepingCapacity: true)
             self.storage.append(contentsOf: value.words)
@@ -180,42 +177,36 @@ extension BigUInt {
 }
 
 extension BigUInt {
-    //MARK: Collection-like members
-
-    /// The number of digits in this integer, excluding leading zero digits.
     var count: Int {
         switch kind {
-        case let .inline(w0, w1):
-            return w1 != 0 ? 2
-                : w0 != 0 ? 1
-                : 0
-        case let .slice(from: start, to: end):
+        case .inline(let w0, let w1):
+            return w1 != 0
+                ? 2
+                : w0 != 0
+                    ? 1
+                    : 0
+
+        case .slice(from: let start, to: let end):
             return end - start
+
         case .array:
             return storage.count
         }
     }
 
-    /// Get or set a digit at a given index.
-    ///
-    /// - Note: Unlike a normal collection, it is OK for the index to be greater than or equal to `endIndex`.
-    ///   The subscripting getter returns zero for indexes beyond the most significant digit.
-    ///   Setting these extended digits automatically appends new elements to the underlying digit array.
-    /// - Requires: index >= 0
-    /// - Complexity: The getter is O(1). The setter is O(1) if the conditions below are true; otherwise it's O(count).
-    ///    - The integer's storage is not shared with another integer
-    ///    - The integer wasn't created as a slice of another integer
-    ///    - `index < count`
     subscript(_ index: Int) -> Word {
         get {
             precondition(index >= 0)
             switch (kind, index) {
             case (.inline(let w0, _), 0): return w0
             case (.inline(_, let w1), 1): return w1
+
             case (.slice(from: let start, to: let end), _) where index < end - start:
                 return storage[start + index]
+
             case (.array, _) where index < storage.count:
                 return storage[index]
+
             default:
                 return 0
             }
@@ -223,14 +214,18 @@ extension BigUInt {
         set(word) {
             precondition(index >= 0)
             switch (kind, index) {
-            case let (.inline(_, w1), 0):
+            case (.inline(_, let w1), 0):
                 kind = .inline(word, w1)
-            case let (.inline(w0, _), 1):
+
+            case (.inline(let w0, _), 1):
                 kind = .inline(w0, word)
-            case let (.slice(from: start, to: end), _) where index < end - start:
+
+            case (.slice(from: let start, to: let end), _) where index < end - start:
                 replace(at: index, with: word)
+
             case (.array, _) where index < storage.count:
                 replace(at: index, with: word)
+
             default:
                 extend(at: index, with: word)
             }
@@ -254,35 +249,33 @@ extension BigUInt {
         storage.append(word)
     }
 
-    /// Returns an integer built from the digits of this integer in the given range.
     internal func extract(_ bounds: Range<Int>) -> BigUInt {
         switch kind {
-        case let .inline(w0, w1):
-            let bounds = bounds.clamped(to: 0 ..< 2)
-            if bounds == 0 ..< 2 {
+        case .inline(let w0, let w1):
+            let bounds = bounds.clamped(to: 0..<2)
+            if bounds == 0..<2 {
                 return BigUInt(low: w0, high: w1)
-            }
-            else if bounds == 0 ..< 1 {
+            } else if bounds == 0..<1 {
                 return BigUInt(word: w0)
-            }
-            else if bounds == 1 ..< 2 {
+            } else if bounds == 1..<2 {
                 return BigUInt(word: w1)
-            }
-            else {
+            } else {
                 return BigUInt()
             }
-        case let .slice(from: start, to: end):
+
+        case .slice(from: let start, to: let end):
             let s = Swift.min(end, start + Swift.max(bounds.lowerBound, 0))
             let e = Swift.max(s, (bounds.upperBound > end - start ? end : start + bounds.upperBound))
             return BigUInt(words: storage, from: s, to: e)
+
         case .array:
-            let b = bounds.clamped(to: storage.startIndex ..< storage.endIndex)
+            let b = bounds.clamped(to: storage.startIndex..<storage.endIndex)
             return BigUInt(words: storage, from: b.lowerBound, to: b.upperBound)
         }
     }
 
     internal func extract<Bounds: RangeExpression>(_ bounds: Bounds) -> BigUInt where Bounds.Bound == Int {
-        return self.extract(bounds.relative(to: 0 ..< Int.max))
+        return self.extract(bounds.relative(to: 0..<Int.max))
     }
 }
 
@@ -291,24 +284,25 @@ extension BigUInt {
         assert(amount >= 0)
         guard amount > 0 else { return }
         switch kind {
-        case let .inline(_, w1) where amount == 1:
+        case .inline(_, let w1) where amount == 1:
             kind = .inline(w1, 0)
-        case .inline(_, _):
+
+        case .inline:
             kind = .inline(0, 0)
-        case let .slice(from: start, to: end):
+
+        case .slice(from: let start, to: let end):
             let s = start + amount
             if s >= end {
                 kind = .inline(0, 0)
-            }
-            else {
+            } else {
                 kind = .slice(from: s, to: end)
                 normalize()
             }
+
         case .array:
             if amount >= storage.count {
                 storage.removeAll(keepingCapacity: true)
-            }
-            else {
+            } else {
                 storage.removeFirst(amount)
             }
         }
@@ -319,9 +313,10 @@ extension BigUInt {
         guard amount > 0 else { return }
         guard !isZero else { return }
         switch kind {
-        case let .inline(w0, 0) where amount == 1:
+        case .inline(let w0, 0) where amount == 1:
             kind = .inline(0, w0)
-        case let .inline(w0, w1):
+
+        case .inline(let w0, let w1):
             let c = (w1 == 0 ? 1 : 2)
             storage.reserveCapacity(amount + c)
             storage.append(contentsOf: repeatElement(0, count: amount))
@@ -330,13 +325,15 @@ extension BigUInt {
                 storage.append(w1)
             }
             kind = .array
-        case let .slice(from: start, to: end):
+
+        case .slice(from: let start, to: let end):
             var words: [Word] = []
             words.reserveCapacity(amount + count)
             words.append(contentsOf: repeatElement(0, count: amount))
-            words.append(contentsOf: storage[start ..< end])
+            words.append(contentsOf: storage[start..<end])
             storage = words
             kind = .array
+
         case .array:
             storage.insert(contentsOf: repeatElement(0, count: amount), at: 0)
         }
@@ -344,43 +341,431 @@ extension BigUInt {
 }
 
 extension BigUInt {
-    //MARK: Low and High
-    
-    /// Split this integer into a high-order and a low-order part.
-    ///
-    /// - Requires: count > 1
-    /// - Returns: `(low, high)` such that 
-    ///   - `self == low.add(high, shiftedBy: middleIndex)`
-    ///   - `high.width <= floor(width / 2)`
-    ///   - `low.width <= ceil(width / 2)`
-    /// - Complexity: Typically O(1), but O(count) in the worst case, because high-order zero digits need to be removed after the split.
+
     internal var split: (high: BigUInt, low: BigUInt) {
         precondition(count > 1)
         let mid = middleIndex
         return (self.extract(mid...), self.extract(..<mid))
     }
 
-    /// Index of the digit at the middle of this integer.
-    ///
-    /// - Returns: The index of the digit that is least significant in `self.high`.
     internal var middleIndex: Int {
         return (count + 1) / 2
     }
 
-    /// The low-order half of this BigUInt.
-    ///
-    /// - Returns: `self[0 ..< middleIndex]`
-    /// - Requires: count > 1
     internal var low: BigUInt {
-        return self.extract(0 ..< middleIndex)
+        return self.extract(0..<middleIndex)
     }
 
-    /// The high-order half of this BigUInt.
-    ///
-    /// - Returns: `self[middleIndex ..< count]`
-    /// - Requires: count > 1
     internal var high: BigUInt {
-        return self.extract(middleIndex ..< count)
+        return self.extract(middleIndex..<count)
     }
 }
 
+extension BigUInt {
+    internal init(_ value: Integer.Natural) {
+        let words = value.words(as: Word.self)
+        if words.count > 2 {
+            self.init(words: words)
+        } else {
+            self.init(low: words.first ?? 0, high: words.dropFirst().first ?? 0)
+        }
+    }
+}
+
+extension BigUInt {
+
+    internal mutating func addWord(_ word: Word, shiftedBy shift: Int = 0) {
+        precondition(shift >= 0)
+        var carry = word
+        var i = shift
+        while carry > 0 {
+            let (d, c) = self[i].addingReportingOverflow(carry)
+            self[i] = d
+            carry = (c ? 1 : 0)
+            i += 1
+        }
+    }
+
+    internal func addingWord(_ word: Word, shiftedBy shift: Int = 0) -> BigUInt {
+        var r = self
+        r.addWord(word, shiftedBy: shift)
+        return r
+    }
+
+    internal mutating func add(_ b: BigUInt, shiftedBy shift: Int = 0) {
+        precondition(shift >= 0)
+        var carry = false
+        var bi = 0
+        let bc = b.count
+        while bi < bc || carry {
+            let ai = shift + bi
+            let (d, c) = self[ai].addingReportingOverflow(b[bi])
+            if carry {
+                let (d2, c2) = d.addingReportingOverflow(1)
+                self[ai] = d2
+                carry = c || c2
+            } else {
+                self[ai] = d
+                carry = c
+            }
+            bi += 1
+        }
+    }
+
+    internal func adding(_ b: BigUInt, shiftedBy shift: Int = 0) -> BigUInt {
+        var r = self
+        r.add(b, shiftedBy: shift)
+        return r
+    }
+
+    internal mutating func increment(shiftedBy shift: Int = 0) {
+        self.addWord(1, shiftedBy: shift)
+    }
+
+    public static func + (a: BigUInt, b: BigUInt) -> BigUInt {
+        return a.adding(b)
+    }
+
+    public static func += (a: inout BigUInt, b: BigUInt) {
+        a.add(b, shiftedBy: 0)
+    }
+}
+
+extension BigUInt {
+    public static prefix func ~ (a: BigUInt) -> BigUInt {
+        return BigUInt(words: a.words.map { ~$0 })
+    }
+
+    public static func |= (a: inout BigUInt, b: BigUInt) {
+        a.reserveCapacity(b.count)
+        for i in 0..<b.count {
+            a[i] |= b[i]
+        }
+    }
+
+    public static func &= (a: inout BigUInt, b: BigUInt) {
+        for i in 0..<Swift.max(a.count, b.count) {
+            a[i] &= b[i]
+        }
+    }
+
+    public static func ^= (a: inout BigUInt, b: BigUInt) {
+        a.reserveCapacity(b.count)
+        for i in 0..<b.count {
+            a[i] ^= b[i]
+        }
+    }
+}
+
+extension BigUInt {
+    public func power(_ exponent: Int) -> BigUInt {
+        if exponent < 0 {
+            precondition(!self.isZero)
+            return self == 1 ? 1 : 0
+        }
+        if self <= 1 { return exponent == 0 ? 1 : self }
+        return BigUInt(Integer.Natural(self).raised(to: exponent))
+    }
+
+    public func power(_ exponent: BigUInt, modulus: BigUInt) -> BigUInt {
+        precondition(!modulus.isZero)
+        return BigUInt(Integer.Natural(self).raised(to: Integer.Natural(exponent), modulo: Integer.Natural(modulus)))
+    }
+}
+
+extension BigUInt {
+    public init?<T: BinaryFloatingPoint>(exactly source: T) {
+        guard let value = Integer(exactly: source), !value.isNegative else { return nil }
+        self.init(value.magnitude)
+    }
+
+    public init<T: BinaryFloatingPoint>(_ source: T) {
+        guard let value = BigUInt(exactly: source.rounded(.towardZero)) else { preconditionFailure("BigUInt cannot represent this value") }
+        self = value
+    }
+
+    #if canImport(Foundation)
+        public init?(exactly source: Decimal) {
+            guard source.exponent >= 0 else { return nil }
+            self.init(commonDecimal: source)
+        }
+
+        public init?(truncating source: Decimal) {
+            self.init(commonDecimal: source)
+        }
+
+        private init?(commonDecimal source: Decimal) {
+            var integer = source
+            if source.exponent < 0 {
+                var source = source
+                unsafe NSDecimalRound(&integer, &source, 0, .down)
+            }
+
+            guard !integer.isZero else {
+                self = 0
+                return
+            }
+            guard integer.isFinite else { return nil }
+            guard integer.sign == .plus else { return nil }
+            assert(integer.floatingPointClass == .positiveNormal)
+
+            #if os(Linux) || os(Android) || os(Windows) || os(WASI)
+                guard let significand = BigUInt("\(integer.significand)", radix: 10) else { return nil }
+            #else
+                let significand = {
+                    var start = BigUInt(0)
+                    for (place, value) in integer.significand.mantissaParts.enumerated() {
+                        guard value > 0 else { continue }
+                        start += (1 << (place * 16)) * BigUInt(value)
+                    }
+                    return start
+                }()
+            #endif
+            let exponent = BigUInt(10).power(integer.exponent)
+
+            self = significand * exponent
+        }
+    #endif
+}
+
+extension BigUInt {
+
+    public func greatestCommonDivisor(with b: BigUInt) -> BigUInt {
+        return BigUInt(Integer.Natural.gcd(Integer.Natural(self), Integer.Natural(b)))
+    }
+
+    public func inverse(_ modulus: BigUInt) -> BigUInt? {
+        precondition(modulus > 1)
+        return Integer.Natural(self).inverted(modulo: Integer.Natural(modulus)).map { BigUInt($0) }
+    }
+}
+
+extension BigUInt {
+
+    internal func shiftedLeft(by amount: Word) -> BigUInt {
+        guard amount > 0 else { return self }
+
+        let ext = Int(amount / Word(Word.bitWidth))
+        let up = Word(amount % Word(Word.bitWidth))
+        let down = Word(Word.bitWidth) - up
+
+        var result = BigUInt()
+        if up > 0 {
+            var i = 0
+            var lowbits: Word = 0
+            while i < self.count || lowbits > 0 {
+                let word = self[i]
+                result[i + ext] = word << up | lowbits
+                lowbits = word >> down
+                i += 1
+            }
+        } else {
+            for i in 0..<self.count {
+                result[i + ext] = self[i]
+            }
+        }
+        return result
+    }
+
+    internal mutating func shiftLeft(by amount: Word) {
+        guard amount > 0 else { return }
+
+        let ext = Int(amount / Word(Word.bitWidth))
+        let up = Word(amount % Word(Word.bitWidth))
+        let down = Word(Word.bitWidth) - up
+
+        if up > 0 {
+            var i = 0
+            var lowbits: Word = 0
+            while i < self.count || lowbits > 0 {
+                let word = self[i]
+                self[i] = word << up | lowbits
+                lowbits = word >> down
+                i += 1
+            }
+        }
+        if ext > 0 && self.count > 0 {
+            self.shiftLeft(byWords: ext)
+        }
+    }
+
+    internal func shiftedRight(by amount: Word) -> BigUInt {
+        guard amount > 0 else { return self }
+        guard amount < self.bitWidth else { return 0 }
+
+        let ext = Int(amount / Word(Word.bitWidth))
+        let down = Word(amount % Word(Word.bitWidth))
+        let up = Word(Word.bitWidth) - down
+
+        var result = BigUInt()
+        if down > 0 {
+            var highbits: Word = 0
+            for i in (ext..<self.count).reversed() {
+                let word = self[i]
+                result[i - ext] = highbits | word >> down
+                highbits = word << up
+            }
+        } else {
+            for i in (ext..<self.count).reversed() {
+                result[i - ext] = self[i]
+            }
+        }
+        return result
+    }
+
+    internal mutating func shiftRight(by amount: Word) {
+        guard amount > 0 else { return }
+        guard amount < self.bitWidth else {
+            self.clear()
+            return
+        }
+
+        let ext = Int(amount / Word(Word.bitWidth))
+        let down = Word(amount % Word(Word.bitWidth))
+        let up = Word(Word.bitWidth) - down
+
+        if ext > 0 {
+            self.shiftRight(byWords: ext)
+        }
+        if down > 0 {
+            var i = self.count - 1
+            var highbits: Word = 0
+            while i >= 0 {
+                let word = self[i]
+                self[i] = highbits | word >> down
+                highbits = word << up
+                i -= 1
+            }
+        }
+    }
+
+    public static func >>= <Other: BinaryInteger>(lhs: inout BigUInt, rhs: Other) {
+        if rhs < (0 as Other) {
+            lhs <<= (0 - rhs)
+        } else if rhs >= lhs.bitWidth {
+            lhs.clear()
+        } else {
+            lhs.shiftRight(by: UInt(rhs))
+        }
+    }
+
+    public static func <<= <Other: BinaryInteger>(lhs: inout BigUInt, rhs: Other) {
+        if rhs < (0 as Other) {
+            lhs >>= (0 - rhs)
+            return
+        }
+        lhs.shiftLeft(by: Word(rhs))
+    }
+
+    public static func >> <Other: BinaryInteger>(lhs: BigUInt, rhs: Other) -> BigUInt {
+        if rhs < (0 as Other) {
+            return lhs << (0 - rhs)
+        }
+        if rhs > Word.max {
+            return 0
+        }
+        return lhs.shiftedRight(by: UInt(rhs))
+    }
+
+    public static func << <Other: BinaryInteger>(lhs: BigUInt, rhs: Other) -> BigUInt {
+        if rhs < (0 as Other) {
+            return lhs >> (0 - rhs)
+        }
+        return lhs.shiftedLeft(by: Word(rhs))
+    }
+}
+
+extension BigUInt {
+    public func squareRoot() -> BigUInt {
+        guard let result = Integer.Natural(self).root(towardZero: 2) else { preconditionFailure() }
+        return BigUInt(result.root)
+    }
+}
+
+extension BigUInt {
+    internal mutating func subtractWordReportingOverflow(_ word: Word, shiftedBy shift: Int = 0) -> Bool {
+        precondition(shift >= 0)
+        var carry: Word = word
+        var i = shift
+        let count = self.count
+        while carry > 0 && i < count {
+            let (d, c) = self[i].subtractingReportingOverflow(carry)
+            self[i] = d
+            carry = (c ? 1 : 0)
+            i += 1
+        }
+        return carry > 0
+    }
+
+    internal func subtractingWordReportingOverflow(_ word: Word, shiftedBy shift: Int = 0) -> (partialValue: BigUInt, overflow: Bool) {
+        var result = self
+        let overflow = result.subtractWordReportingOverflow(word, shiftedBy: shift)
+        return (result, overflow)
+    }
+
+    internal mutating func subtractWord(_ word: Word, shiftedBy shift: Int = 0) {
+        let overflow = subtractWordReportingOverflow(word, shiftedBy: shift)
+        precondition(!overflow)
+    }
+
+    internal func subtractingWord(_ word: Word, shiftedBy shift: Int = 0) -> BigUInt {
+        var result = self
+        result.subtractWord(word, shiftedBy: shift)
+        return result
+    }
+
+    public mutating func subtractReportingOverflow(_ b: BigUInt, shiftedBy shift: Int = 0) -> Bool {
+        precondition(shift >= 0)
+        var carry = false
+        var bi = 0
+        let bc = b.count
+        let count = self.count
+        while bi < bc || (shift + bi < count && carry) {
+            let ai = shift + bi
+            let (d, c) = self[ai].subtractingReportingOverflow(b[bi])
+            if carry {
+                let (d2, c2) = d.subtractingReportingOverflow(1)
+                self[ai] = d2
+                carry = c || c2
+            } else {
+                self[ai] = d
+                carry = c
+            }
+            bi += 1
+        }
+        return carry
+    }
+
+    public func subtractingReportingOverflow(_ other: BigUInt, shiftedBy shift: Int) -> (partialValue: BigUInt, overflow: Bool) {
+        var result = self
+        let overflow = result.subtractReportingOverflow(other, shiftedBy: shift)
+        return (result, overflow)
+    }
+
+    public func subtractingReportingOverflow(_ other: BigUInt) -> (partialValue: BigUInt, overflow: Bool) {
+        return self.subtractingReportingOverflow(other, shiftedBy: 0)
+    }
+
+    public mutating func subtract(_ other: BigUInt, shiftedBy shift: Int = 0) {
+        let overflow = subtractReportingOverflow(other, shiftedBy: shift)
+        precondition(!overflow)
+    }
+
+    public func subtracting(_ other: BigUInt, shiftedBy shift: Int = 0) -> BigUInt {
+        var result = self
+        result.subtract(other, shiftedBy: shift)
+        return result
+    }
+
+    public mutating func decrement(shiftedBy shift: Int = 0) {
+        self.subtract(1, shiftedBy: shift)
+    }
+
+    public static func - (a: BigUInt, b: BigUInt) -> BigUInt {
+        return a.subtracting(b)
+    }
+
+    public static func -= (a: inout BigUInt, b: BigUInt) {
+        a.subtract(b)
+    }
+}
