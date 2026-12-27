@@ -511,7 +511,8 @@ extension BigUInt {
             assert(integer.floatingPointClass == .positiveNormal)
 
             #if os(Linux) || os(Android) || os(Windows) || os(WASI)
-                guard let significand = BigUInt("\(integer.significand)", radix: 10) else { return nil }
+                guard let digits = UInt128("\(integer.significand)") else { return nil }
+                let significand = BigUInt(Integer.Natural(digits))
             #else
                 let significand = {
                     var start = BigUInt(0)
