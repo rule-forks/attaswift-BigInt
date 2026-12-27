@@ -18,13 +18,18 @@ extension BigUInt {
     }
 
     @unsafe public func serializeToBuffer() -> UnsafeRawBufferPointer {
-        unsafe BigUInt.buffer(of: Integer.Natural(self).bytes)
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: byteCount, alignment: 8)
+        unsafe write(bigEndian: buffer)
+        return UnsafeRawBufferPointer(buffer)
     }
 
-    internal static func buffer(of bytes: [UInt8]) -> UnsafeRawBufferPointer {
-        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: bytes.count, alignment: 8)
-        unsafe buffer.copyBytes(from: bytes)
-        return UnsafeRawBufferPointer(buffer)
+    internal var byteCount: Int { (bitWidth + 7) / 8 }
+
+    @unsafe internal func write(bigEndian buffer: UnsafeMutableRawBufferPointer) {
+        let size = Word.bitWidth / 8
+        for index in 0..<buffer.count {
+            unsafe buffer[buffer.count - 1 - index] = UInt8(truncatingIfNeeded: self[index / size] >> (index % size * 8))
+        }
     }
 
     #if canImport(Foundation)
@@ -33,7 +38,11 @@ extension BigUInt {
         }
 
         public func serialize() -> Data {
-            Data(Integer.Natural(self).bytes)
+            var data = Data(count: byteCount)
+            unsafe data.withUnsafeMutableBytes { buffer in
+                unsafe write(bigEndian: buffer)
+            }
+            return data
         }
     #endif
 }

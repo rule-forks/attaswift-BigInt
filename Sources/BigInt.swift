@@ -154,7 +154,9 @@ extension BigInt {
     }
 
     @unsafe public func serializeToBuffer() -> UnsafeRawBufferPointer {
-        unsafe BigUInt.buffer(of: signed)
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: byteCount, alignment: 8)
+        unsafe write(signed: buffer)
+        return UnsafeRawBufferPointer(buffer)
     }
 
     private init(signed bytes: some BidirectionalCollection<UInt8>) {
@@ -164,8 +166,12 @@ extension BigInt {
         self.magnitude = BigUInt(Integer.Natural(bigEndian: bytes.dropFirst()))
     }
 
-    private var signed: [UInt8] {
-        magnitude.isZero ? [] : [sign == .plus ? 0 : 1] + Integer.Natural(magnitude).bytes
+    private var byteCount: Int { magnitude.isZero ? 0 : 1 + magnitude.byteCount }
+
+    @unsafe private func write(signed buffer: UnsafeMutableRawBufferPointer) {
+        guard unsafe !buffer.isEmpty else { return }
+        unsafe buffer[0] = sign == .plus ? 0 : 1
+        unsafe magnitude.write(bigEndian: UnsafeMutableRawBufferPointer(rebasing: buffer[1...]))
     }
 
     #if canImport(Foundation)
@@ -174,7 +180,11 @@ extension BigInt {
         }
 
         public func serialize() -> Data {
-            Data(signed)
+            var data = Data(count: byteCount)
+            unsafe data.withUnsafeMutableBytes { buffer in
+                unsafe write(signed: buffer)
+            }
+            return data
         }
     #endif
 }

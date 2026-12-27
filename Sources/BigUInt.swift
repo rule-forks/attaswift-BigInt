@@ -363,11 +363,10 @@ extension BigUInt {
 
 extension BigUInt {
     internal init(_ value: Integer.Natural) {
-        let words = value.words(as: Word.self)
-        if words.count > 2 {
-            self.init(words: words)
+        if value.length <= 2 * Word.bitWidth, let small = value.exactly(UInt128.self) {
+            self.init(low: Word(truncatingIfNeeded: small), high: Word(truncatingIfNeeded: small >> Word.bitWidth))
         } else {
-            self.init(low: words.first ?? 0, high: words.dropFirst().first ?? 0)
+            self.init(words: value.words(as: Word.self))
         }
     }
 }
@@ -433,6 +432,8 @@ extension BigUInt {
 
 extension BigUInt {
     public static prefix func ~ (a: BigUInt) -> BigUInt {
+        let count = a.count
+        guard count > 2 else { return BigUInt(low: count > 0 ? ~a[0] : 0, high: count > 1 ? ~a[1] : 0) }
         return BigUInt(words: a.words.map { ~$0 })
     }
 

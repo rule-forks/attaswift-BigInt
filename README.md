@@ -12,7 +12,8 @@ Code that is written against the original builds against this package when its m
 |---|---|
 | `*` of values of two words or more, division by two words or more, `power`, `greatestCommonDivisor`, `inverse`, `squareRoot` | `Integer.Natural` of integer |
 | `isPrime` | the test of integer, which is certain below 3,317,044,064,679,887,385,961,981; above it the original's choice of small divisors and random bases, tested by integer |
-| Text of a value in a radix, conversion to and from bytes, conversion from a floating-point number | integer |
+| Text of a value in a radix, conversion from bytes, conversion from a floating-point number | integer |
+| Conversion to bytes | the fork's own code, which writes the words into the one buffer it gives back, so that it allocates as the original does |
 | `BigUInt` and `BigInt`, their words and bits, addition, subtraction, shifts, bit operations and the operations on one word | the original's code, because its API and its tests read and write the words in place |
 | Text to a value, random values, conversion to a floating-point number, `Codable`, `Decimal` | the original's code, because its results are its own choice: which signs it reads, which words it takes from a generator, how it rounds |
 
