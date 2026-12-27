@@ -38,10 +38,11 @@ extension BigUInt {
         }
 
         public func serialize() -> Data {
-            let buffer = unsafe serializeToBuffer()
-            defer { unsafe buffer.deallocate() }
-            guard let bytes = buffer.baseAddress else { return Data() }
-            return unsafe Data(bytes: bytes, count: buffer.count)
+            var data = Data(count: byteCount)
+            unsafe data.withUnsafeMutableBytes { buffer in
+                unsafe write(bigEndian: buffer)
+            }
+            return data
         }
     #endif
 }
