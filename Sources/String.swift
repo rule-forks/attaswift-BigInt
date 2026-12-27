@@ -12,7 +12,7 @@ extension String {
     public init(_ v: BigUInt) { self.init(v, radix: 10, uppercase: false) }
 
     public init(_ v: BigUInt, radix: Int, uppercase: Bool = false) {
-        let text = Integer.Natural(v).description(radix: radix)
+        guard let text = Integer.Natural(v).description(radix: radix) else { preconditionFailure("Radix must be between 2 and 36") }
         self = uppercase ? text.uppercased() : text
     }
 
